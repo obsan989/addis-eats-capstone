@@ -1,4 +1,4 @@
-package main
+﻿package main
 
 import (
 	"addis-store-api/internal/auth"
@@ -46,6 +46,8 @@ func main() {
 			"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		}, nil)
 	})
+	mux.HandleFunc("GET /openapi.json", app.handleOpenAPISpec)
+	mux.HandleFunc("GET /swagger", app.handleSwaggerUI)
 	mux.HandleFunc("POST /v1/auth/login", app.handleLogin)
 	mux.HandleFunc("POST /v1/auth/refresh", app.handleRefresh)
 
@@ -117,3 +119,4 @@ func main() {
 	}
 	logger.Info("server stopped cleanly")
 }
+

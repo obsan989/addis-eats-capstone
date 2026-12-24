@@ -1,47 +1,80 @@
 package main
 
 import (
-	"log"
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"github.com/amdi24/addis-eats-api/internal/auth"
 	"github.com/amdi24/addis-eats-api/internal/menu"
+	"github.com/amdi24/addis-eats-api/internal/order"
+	"github.com/amdi24/addis-eats-api/internal/service"
+	"github.com/amdi24/addis-eats-api/internal/user"
 )
 
 func main() {
-	logger := log.New(os.Stdout, "", log.Ldate|log.Ltime)
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
 
-	// Create the dish store.
+	userStore := user.NewMemoryStore()
 	dishStore := menu.NewMemoryStore()
+	orderStore := order.NewMemoryStore()
+	tokenMgr := auth.NewTokenManager("addis-eats-capstone-secret-2026")
+	workerPool := service.NewBoundedPool(4, 64)
+	orderHub := service.NewOrderHub()
 
-	// Build the application.
 	app := &application{
 		logger: logger,
+		users:  userStore,
 		dishes: dishStore,
+		orders: orderStore,
+		tokens: tokenMgr,
+		pool:   workerPool,
+		hub:    orderHub,
 	}
 
-	// Read the server address from the environment.
 	addr := os.Getenv("API_ADDR")
-
 	if addr == "" {
 		addr = ":8080"
 	}
 
-	// Configure the HTTP server.
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      app.routes(),
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              addr,
+		Handler:           app.routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
-	logger.Printf("starting server on %s", addr)
+	shutdownErr := make(chan error, 1)
+	go func() {
+		quit := make(chan os.Signal, 1)
+		signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+		sig := <-quit
 
+		logger.Info("shutting down Addis Eats API", slog.String("signal", sig.String()))
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+
+		_ = workerPool.Shutdown(ctx)
+		shutdownErr <- srv.Shutdown(ctx)
+	}()
+
+	logger.Info("Addis Eats API listening", slog.String("addr", addr))
 	err := srv.ListenAndServe()
-
-	if err != nil && err != http.ErrServerClosed {
-		logger.Fatal(err)
+	if !errors.Is(err, http.ErrServerClosed) {
+		logger.Error("server error", slog.Any("err", err))
+		os.Exit(1)
 	}
+
+	if err := <-shutdownErr; err != nil {
+		logger.Error("shutdown error", slog.Any("err", err))
+		os.Exit(1)
+	}
+	logger.Info("server stopped cleanly")
 }
